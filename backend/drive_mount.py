@@ -202,6 +202,10 @@ class RcloneMountManager:
                 line = raw.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
+                # WinFsp probes the root on startup. Do not enable symlink
+                # translation for remote files just to silence this probe.
+                if line.endswith("symlinks not supported without the --links flag: /"):
+                    line = "根目录探测：未启用符号链接转换（普通文件不受影响）"
                 self._recent_output.append(line)
                 if self._log_cb:
                     lvl = "error" if "ERROR" in line else "warn" if "NOTICE" in line or "WARN" in line else "info"
@@ -238,6 +242,7 @@ class RcloneMountManager:
         username: str = "",
         password: str = "",
         cache_id: str = "default",
+        read_only: bool = False,
     ) -> tuple[bool, str]:
         with self._lock:
             drive = _normalize_drive(drive_letter)
@@ -258,7 +263,7 @@ class RcloneMountManager:
             remote_url = f"http://127.0.0.1:{int(port)}"
             if not re.fullmatch("[a-zA-Z0-9_-]+", cache_id):
                 return False, "缓存目录标识无效"
-            cache_dir = RCLONE_CACHE_DIR / cache_id
+            cache_dir = RCLONE_CACHE_DIR / cache_id / ("ro" if read_only else "rw")
             cache_dir.mkdir(parents=True, exist_ok=True)
             self._recent_output.clear()
 
@@ -325,6 +330,9 @@ class RcloneMountManager:
                 "ERROR",
             ]
 
+            if read_only:
+                cmd.append("--read-only")
+
             creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
             try:
                 proc = subprocess.Popen(
@@ -364,7 +372,8 @@ class RcloneMountManager:
                     self._unmount_unlocked()
                     return False, reason
                 if os.path.exists(f"{drive}\\"):
-                    return True, f"已通过 WinFsp 直通流式挂载夸克网盘到 {drive}（使用本机 VFS 缓存）"
+                    mode_label = "只读" if read_only else "读写"
+                    return True, f"已通过 WinFsp 挂载夸克网盘到 {drive}（{mode_label}，使用本机 VFS 缓存）"
                 time.sleep(0.2)
 
             details = " | ".join(list(self._recent_output)[-4:])

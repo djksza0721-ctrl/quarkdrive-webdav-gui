@@ -115,7 +115,7 @@
       cookieBadge.textContent = "Cookie 有效";
     } else if (credentials.has_cookie) {
       cookieBadge.className = "badge badge-warn";
-      cookieBadge.textContent = "Cookie 已失效";
+      cookieBadge.textContent = account.checked_at ? "校验未通过" : "待校验";
     } else {
       cookieBadge.className = "badge badge-neutral";
       cookieBadge.textContent = "无 Cookie";
@@ -179,6 +179,7 @@
     driveBadge.textContent = drive.target_mounted
       ? `已映射 ${drive.target_drive}${modeTag ? ` (${modeTag})` : ""}`
       : "未映射";
+    if (drive.target_mounted && webdav.read_only) driveBadge.textContent += " · 只读";
 
     const sel = $("select-drive-letter");
     const letters = Array.from(new Set([drive.target_drive, ...(drive.available || [])])).filter(Boolean);

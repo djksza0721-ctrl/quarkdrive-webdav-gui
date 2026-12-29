@@ -253,6 +253,7 @@ class AppController:
                 "started_at": self.runner.started_at,
                 "last_error": self.runner.last_error,
                 "host": live.host,
+                "read_only": live.read_only,
                 "port": live.port,
                 "local_url": f"http://127.0.0.1:{live.port}",
                 "lan_url": f"http://{lan_ip}:{live.port}" if live.host == "0.0.0.0" else "未开启局域网访问",
@@ -326,7 +327,7 @@ class AppController:
             if self.rclone_mounter.is_running or self._webclient:
                 return False, "请先卸载当前磁盘再更换盘符或挂载方式"
             mount = self.rclone_mounter.mount if mode == "winfsp" else mount_windows_drive
-            options = {"cache_id": sec.cache_id} if mode == "winfsp" else {}
+            options = {"cache_id": sec.cache_id, "read_only": cfg.read_only} if mode == "winfsp" else {}
             ok, msg = await asyncio.to_thread(mount, letter, cfg.port, cfg.webdav_auth_enabled,
                                               sec.webdav_auth_user, sec.webdav_auth_password, **options)
             if ok:
@@ -558,15 +559,19 @@ def create_app(controller: AppController | None = None) -> tuple[Starlette, AppC
         return JSONResponse({"ok": status.valid, "account": status.to_dict(), "message": status.message})
 
     async def api_login_refresh(_req: Request):
+        epoch = ctrl._epoch
         cookie_str, status = await ctrl.login_mgr.refresh_cookie_silently()
+        if epoch != ctrl._epoch:
+            return JSONResponse({"ok": False, "message": "登录会话已改变，已忽略本次刷新"}, status_code=409)
         if cookie_str and status and status.valid:
+            changed = cookie_str != ctrl.secrets.quark_cookie
             ctrl.secrets.quark_cookie = cookie_str
             ctrl.secrets.last_account_info = status.to_dict()
             save_vault(ctrl.secrets)
             ctrl.account_status = status
             ctrl.account_checked_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             restart_msg = ""
-            if ctrl.runner.is_running:
+            if ctrl.runner.is_running and changed:
                 ok, restart_msg = await ctrl.reload_service()
                 if not ok:
                     await ctrl.broadcast_state()
@@ -575,12 +580,18 @@ def create_app(controller: AppController | None = None) -> tuple[Starlette, AppC
             return JSONResponse(
                 {
                     "ok": True,
-                    "message": f"静默刷新成功（{status.nickname}）" + (f"，{restart_msg}" if restart_msg else ""),
+                    "refreshed": changed,
+                    "message": ("已更新浏览器会话" if changed else "浏览器会话仍有效，无需重启") + (f"，{restart_msg}" if restart_msg else ""),
                     "account": status.to_dict(),
                 }
             )
+        if ctrl.secrets.quark_cookie and (await ctrl.verify_saved_cookie()).valid:
+            return JSONResponse({
+                "ok": False, "refreshed": False, "session_valid": True,
+                "message": "浏览器未能续期。已在线确认当前登录仍有效，原有挂载未中断。",
+            }, status_code=409)
         return JSONResponse(
-            {"ok": False, "message": "静默刷新失败（浏览器会话已过期或未登录），请点击“弹出登录并挂载”"},
+            {"ok": False, "message": "未能验证当前会话或完成续期，请检查网络或重新登录"},
             status_code=400,
         )
 

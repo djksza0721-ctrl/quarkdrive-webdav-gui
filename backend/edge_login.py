@@ -44,7 +44,7 @@ def _pick_free_port() -> int:
 
 
 def _kill_process_tree(proc: subprocess.Popen | None) -> None:
-    if proc is None:
+    if proc is None or proc.poll() is not None:
         return
     try:
         parent = psutil.Process(proc.pid)
@@ -71,6 +71,26 @@ def _kill_process_tree(proc: subprocess.Popen | None) -> None:
             proc.kill()
         except Exception:
             pass
+
+
+async def _close_login_browser(proc: subprocess.Popen, endpoint: str | None) -> None:
+    """Ask the dedicated browser to flush its profile before terminating it."""
+    if endpoint:
+        try:
+            async with asyncio.timeout(4), aiohttp.ClientSession() as session:
+                async with session.ws_connect(endpoint) as ws:
+                    await ws.send_json({"id": 1, "method": "Browser.close"})
+                    await ws.receive(timeout=1.5)
+        except (TimeoutError, aiohttp.ClientError, OSError, RuntimeError):
+            pass
+        if proc.poll() is not None:
+            return
+        try:
+            await asyncio.to_thread(proc.wait, timeout=3)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    await asyncio.to_thread(_kill_process_tree, proc)
 
 
 def _build_quark_cookie_string(raw_cookies: list[dict]) -> tuple[str, bool]:
@@ -103,7 +123,11 @@ def _build_quark_cookie_string(raw_cookies: list[dict]) -> tuple[str, bool]:
 
 
 async def _cdp_get_version(session: aiohttp.ClientSession, port: int, retries: int = 40) -> dict | None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + max(1.5, retries * 0.35)
     for _ in range(retries):
+        if loop.time() >= deadline:
+            break
         try:
             async with session.get(
                 f"http://127.0.0.1:{port}/json/version",
@@ -115,6 +139,15 @@ async def _cdp_get_version(session: aiohttp.ClientSession, port: int, retries: i
             pass
         await asyncio.sleep(0.25)
     return None
+
+
+async def _login_window_alive(proc, session, port: int, endpoint: str) -> bool:
+    """Edge may transfer its window to a child and exit the launcher."""
+    if proc.poll() is None:
+        return True
+    version = await _cdp_get_version(session, port, retries=1)
+    # A different instance reusing the port is not our login window.
+    return bool(version and version.get("webSocketDebuggerUrl") == endpoint)
 
 
 async def _cdp_get_all_cookies(session: aiohttp.ClientSession, browser_ws_url: str) -> list[dict]:
@@ -354,6 +387,7 @@ class EdgeLoginManager:
                 creationflags=creationflags,
             )
             self._active_proc = proc
+            ws_url = None
             try:
                 async with aiohttp.ClientSession() as session:
                     ver = await _cdp_get_version(session, port, retries=30)
@@ -370,7 +404,7 @@ class EdgeLoginManager:
                     await asyncio.sleep(2.0)
 
                     while loop.time() < deadline:
-                        if proc.poll() is not None:
+                        if not await _login_window_alive(proc, session, port, ws_url):
                             break
                         try:
                             raw_cookies = await _cdp_get_all_cookies(session, ws_url)
@@ -385,10 +419,10 @@ class EdgeLoginManager:
                             pass
                         await asyncio.sleep(1.2)
 
-                    await self._log("warn", "静默刷新未能获取有效 Cookie（会话可能已退出，需要手动登录）")
+                    await self._log("warn", "本次未能通过浏览器续期，原有登录信息已保留")
                     return None, None
             finally:
-                _kill_process_tree(proc)
+                await _close_login_browser(proc, ws_url)
                 self._active_proc = None
 
     async def interactive_login(
@@ -426,6 +460,7 @@ class EdgeLoginManager:
             await self._log("info", "正在弹出夸克网盘登录窗口，请扫码或使用手机号登录...")
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self._active_proc = proc
+            ws_url = None
             self._login_in_progress = True
 
             try:
@@ -444,7 +479,7 @@ class EdgeLoginManager:
                     while loop.time() < deadline:
                         if self._cancel_requested:
                             return None, None, "已取消登录"
-                        if proc.poll() is not None:
+                        if not await _login_window_alive(proc, session, port, ws_url):
                             return None, None, "登录窗口已关闭，未完成登录"
 
                         # Best-effort autofill if user saved account/phone
@@ -484,6 +519,6 @@ class EdgeLoginManager:
 
                     return None, None, "登录超时，请重试"
             finally:
-                _kill_process_tree(proc)
+                await _close_login_browser(proc, ws_url)
                 self._active_proc = None
                 self._login_in_progress = False

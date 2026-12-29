@@ -5,15 +5,15 @@
 !define MUI_UNICON "..\frontend\app.ico"
 !define REGPATH "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuarkDriveWebDAV"
 Name "夸克 WebDAV 管理器"
-OutFile "${OUTPUT}\QuarkDrive-WebDAV-1.0.0-x64-Setup.exe"
+OutFile "${OUTPUT}\QuarkDrive-WebDAV-1.0.1-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\QuarkDriveWebDAV"
 InstallDirRegKey HKCU "${REGPATH}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "1.0.0.0"
+VIProductVersion "1.0.1.0"
 VIAddVersionKey "ProductName" "QuarkDrive WebDAV"
 VIAddVersionKey "FileDescription" "夸克 WebDAV 管理器安装程序"
-VIAddVersionKey "FileVersion" "1.0.0"
+VIAddVersionKey "FileVersion" "1.0.1"
 VIAddVersionKey "LegalCopyright" "djksza0721-ctrl"
 !define MUI_WELCOMEPAGE_TITLE "安装夸克 WebDAV 管理器"
 !define MUI_WELCOMEPAGE_TEXT "随附 Python 运行时、WebDAV 内核、rclone 与 WinFsp 离线安装包。$\r$\n$\r$\n登录窗口使用系统 Edge 或 Chrome。升级前请先退出托盘程序。"
@@ -44,7 +44,7 @@ Section "桌面管理器与运行环境" Main
   ClearErrors
   CreateShortcut "$SMPROGRAMS\夸克 WebDAV 管理器.lnk" "$INSTDIR\QuarkDrive.exe"
   WriteRegStr HKCU "${REGPATH}" "DisplayName" "夸克 WebDAV 管理器"
-  WriteRegStr HKCU "${REGPATH}" "DisplayVersion" "1.0.0"
+  WriteRegStr HKCU "${REGPATH}" "DisplayVersion" "1.0.1"
   WriteRegStr HKCU "${REGPATH}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${REGPATH}" "DisplayIcon" "$INSTDIR\QuarkDrive.exe"
   WriteRegStr HKCU "${REGPATH}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

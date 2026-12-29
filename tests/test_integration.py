@@ -108,3 +108,57 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await ctrl.mount_configured_drive("V:", "winfsp"))[0])
             self.assertEqual(mount.call_args.args[1], 8111)
             self.assertEqual(ctrl.config.drive_letter, old)
+
+    def test_read_only_mount_command(self):
+        from unittest.mock import Mock
+        fake = Mock()
+        fake.poll.return_value = None
+        manager = drive_mount.RcloneMountManager()
+        with patch.object(drive_mount, "find_rclone_executable", return_value=Path("rclone.exe")), \
+             patch.object(drive_mount, "is_winfsp_installed", return_value=True), \
+             patch.object(drive_mount, "get_drive_letters_info", return_value={"used": []}), \
+             patch.object(drive_mount.threading, "Thread"), \
+             patch.object(drive_mount.os.path, "exists", return_value=True), \
+             patch.object(drive_mount.subprocess, "Popen", return_value=fake) as popen:
+            ok, _ = manager.mount("V:", 8111, False, read_only=True)
+            self.assertTrue(ok)
+            args = popen.call_args.args[0]
+            self.assertIn("--read-only", args)
+            self.assertEqual(Path(args[args.index("--cache-dir")+1]).name, "ro")
+
+    def test_root_probe_is_not_a_failed_mount(self):
+        from types import SimpleNamespace
+        messages = []
+        manager = drive_mount.RcloneMountManager(lambda level, message: messages.append(level))
+        manager._drain_stdout(SimpleNamespace(stdout=[
+            b"ERROR : symlinks not supported without the --links flag: /\n",
+            b"ERROR : failed to read file\n",
+        ]))
+        self.assertEqual(messages, ["info", "error"])
+
+    async def test_refresh_failure_is_distinct_from_login_failure(self):
+        from unittest.mock import AsyncMock
+        ctrl = server.AppController()
+        ctrl.secrets.quark_cookie = "local-test"
+        ctrl.login_mgr.refresh_cookie_silently = AsyncMock(return_value=(None, None))
+        ctrl.verify_saved_cookie = AsyncMock(return_value=server.QuarkAccountStatus(valid=True))
+        ctrl.reload_service = AsyncMock()
+        app, _ = server.create_app(ctrl)
+        handler = next(r.endpoint for r in app.routes if r.path == "/api/login/refresh")
+        result = await handler(None)
+        self.assertEqual(result.status_code, 409)
+        self.assertIn(b'"session_valid":true', result.body)
+        ctrl.reload_service.assert_not_called()
+
+    async def test_login_window_survives_browser_launcher_handoff(self):
+        from unittest.mock import AsyncMock, Mock
+        from backend import edge_login
+        launcher = Mock()
+        launcher.poll.return_value = 0
+        with patch.object(edge_login, "_cdp_get_version", new_callable=AsyncMock) as check:
+            check.return_value = {"webSocketDebuggerUrl": "original"}
+            self.assertTrue(await edge_login._login_window_alive(launcher, None, 1234, "original"))
+            check.return_value = {"webSocketDebuggerUrl": "different"}
+            self.assertFalse(await edge_login._login_window_alive(launcher, None, 1234, "original"))
+            check.return_value = None
+            self.assertFalse(await edge_login._login_window_alive(launcher, None, 1234, "original"))
