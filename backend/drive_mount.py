@@ -7,6 +7,7 @@ import re
 import shutil
 import string
 import subprocess
+import sys
 import threading
 import time
 import winreg
@@ -14,7 +15,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any, Callable
 
-import psutil
+import pywintypes
+import win32api
+import win32file
+import win32job
 import win32wnet
 import win32netcon
 
@@ -181,11 +185,77 @@ def _obscure_rclone_password(rclone_exe: Path, password: str) -> str:
     return res.stdout.strip()
 
 
+def _letter_free(drive: str) -> bool:
+    """A failed root access alone cannot distinguish offline from removed."""
+    if not re.fullmatch("[A-Z]:", drive):
+        return False
+    if drive + "\\" in win32api.GetLogicalDriveStrings().split("\0"):
+        return False
+    try:
+        win32file.QueryDosDevice(drive)
+        return False
+    except (OSError, pywintypes.error) as exc:
+        if exc.winerror != 2:  # ERROR_FILE_NOT_FOUND
+            return False
+    try:
+        win32wnet.WNetGetConnection(drive)
+        return False
+    except (OSError, pywintypes.error) as exc:
+        return exc.winerror == 2250  # ERROR_NOT_CONNECTED
+
+
+def _notify_removed(drive: str) -> None:
+    # SHCNE_DRIVEREMOVED, SHCNF_PATHW | SHCNF_FLUSHNOWAIT
+    ctypes.windll.shell32.SHChangeNotify(0x80, 0x2005, drive + "\\", None)
+
+
+def _confirm_removal(drive: str) -> tuple[bool, str]:
+    for _ in range(50):
+        if _letter_free(drive):
+            _notify_removed(drive)
+            return True, f"已卸载磁盘 {drive}"
+        time.sleep(0.1)
+    return False, f"Windows 尚未释放盘符 {drive}，请关闭占用该盘的文件后重试"
+
+
+def _interrupt_mount(proc: subprocess.Popen) -> bool:
+    """Send Ctrl+C only to the private console of our own foreground mount."""
+    if proc.poll() is not None:
+        return True
+    helper = ("--interrupt-mount" if getattr(sys, "frozen", False)
+              else str(Path(__file__).with_name("mount_signal.py")))
+    try:
+        result = subprocess.run(
+            [sys.executable, helper, str(proc.pid)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=subprocess.DETACHED_PROCESS, timeout=6,
+        )
+        return result.returncode == 0 or proc.poll() is not None
+    except (OSError, subprocess.TimeoutExpired):
+        return proc.poll() is not None
+
+
+def _mount_job(proc: subprocess.Popen):
+    """Do not leave our private rclone running after an unexpected GUI exit."""
+    try:
+        job = win32job.CreateJobObject(None, None)
+        kind = win32job.JobObjectExtendedLimitInformation
+        limits = win32job.QueryInformationJobObject(job, kind)
+        limits["BasicLimitInformation"]["LimitFlags"] |= win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        win32job.SetInformationJobObject(job, kind, limits)
+        win32job.AssignProcessToJobObject(job, proc._handle)
+        return job
+    except (OSError, pywintypes.error, AttributeError, TypeError):
+        # A restrictive parent job may prevent nested jobs.
+        return None
+
+
 class RcloneMountManager:
     """Manages a WinFsp-backed `rclone mount` process for smooth streaming in Windows Explorer."""
 
     def __init__(self, log_cb: Callable[[str, str], None] | None = None) -> None:
         self._proc: subprocess.Popen | None = None
+        self._job = None
         self._drive: str = ""
         self._remote_url: str = ""
         self._lock = threading.Lock()
@@ -222,7 +292,7 @@ class RcloneMountManager:
 
     @property
     def mounted_drive(self) -> str:
-        if self.is_running and self._drive and os.path.exists(f"{self._drive}\\"):
+        if self.is_running and self._drive:
             return self._drive
         return ""
 
@@ -257,7 +327,7 @@ class RcloneMountManager:
 
             if self.is_running:
                 return False, "请先卸载当前挂载的磁盘"
-            if drive in get_drive_letters_info()["used"]:
+            if not _letter_free(drive):
                 return False, f"盘符 {drive} 已被占用，请更换其他盘符"
 
             remote_url = f"http://127.0.0.1:{int(port)}"
@@ -288,9 +358,9 @@ class RcloneMountManager:
                 "--config", "NUL",
                 "quark:",
                 drive,
-                "--network-mode",
-                "--volname",
-                f"\\\\quark-{drive[0].lower()}\\夸克网盘",
+                # A UNC volname implicitly re-enables network mode. A plain
+                # label avoids Explorer retaining an offline network drive.
+                "--volname", "夸克网盘",
                 "--vfs-cache-mode",
                 "full",
                 "--cache-dir",
@@ -333,19 +403,24 @@ class RcloneMountManager:
             if read_only:
                 cmd.append("--read-only")
 
-            creationflags = subprocess.CREATE_NO_WINDOW if hasattr(subprocess, "CREATE_NO_WINDOW") else 0
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = subprocess.SW_HIDE
             try:
                 proc = subprocess.Popen(
                     cmd,
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    creationflags=creationflags,
+                    creationflags=subprocess.CREATE_NEW_CONSOLE,
+                    startupinfo=startup,
+                    stdin=subprocess.DEVNULL,
                 )
             except Exception as exc:
                 return False, f"启动 rclone 挂载进程失败: {exc}"
 
             self._proc = proc
+            self._job = _mount_job(proc)
             self._drive = drive
             self._remote_url = f"WinFsp 流式挂载 ({remote_url})"
             self._drain_thread = threading.Thread(
@@ -361,7 +436,7 @@ class RcloneMountManager:
                 if proc.poll() is not None:
                     time.sleep(0.1)
                     out = " | ".join(list(self._recent_output)[-5:])
-                    self._proc = None
+                    self._proc = self._job = None
                     self._drive = ""
                     self._remote_url = ""
                     return False, f"WinFsp 挂载失败（rclone 提前退出）：{out[:300] or f'code={proc.returncode}'}"
@@ -380,71 +455,42 @@ class RcloneMountManager:
             self._unmount_unlocked()
             return False, f"等待 WinFsp 挂载盘符 {drive} 超时。{details[:300]}"
 
-    def _unmount_unlocked(self) -> tuple[bool, str]:
-        drive = self._drive
-        if not self._proc or self._proc.poll() is not None:
-            self._proc = None
-            self._drive = self._remote_url = ""
-            return True, f"磁盘 {drive or ''} 当前未通过 WinFsp 挂载"
-        proc = self._proc
-        try:
-            parent = psutil.Process(proc.pid)
-            for child in parent.children(recursive=True):
-                try:
-                    child.terminate()
-                except Exception:
-                    pass
-            parent.terminate()
-            _, alive = psutil.wait_procs([parent], timeout=3)
-            for p in alive:
-                try:
-                    p.kill()
-                except Exception:
-                    pass
-        except psutil.NoSuchProcess:
-            pass
-        except Exception:
+    def _unmount_unlocked(self, *, exiting: bool = False) -> tuple[bool, str]:
+        drive, proc = self._drive, self._proc
+        if not drive:
+            return True, "当前未挂载 WinFsp 磁盘"
+        if proc is not None and proc.poll() is None:
             try:
+                if _interrupt_mount(proc):
+                    proc.wait(timeout=8)
+                else:
+                    # Fallback on systems blocking console attachment. This
+                    # handle belongs to our own child, never a PID lookup.
+                    if self._log_cb:
+                        self._log_cb("warn", "未能发送正常退出信号，正在关闭本次挂载进程")
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if not exiting:
+                    return False, f"磁盘 {drive} 仍在卸载，请等待文件传输完成后重试"
                 proc.kill()
-            except Exception:
-                pass
+                proc.wait(timeout=3)
+            except (OSError, pywintypes.error) as exc:
+                if proc.poll() is None:
+                    return False, f"卸载 {drive} 失败：{exc}"
 
-        self._proc = None
-        self._drive = ""
-        self._remote_url = ""
-        for _ in range(15):
-            if not drive or not os.path.exists(f"{drive}\\"):
-                break
-            time.sleep(0.15)
-        if drive:
-            try:
-                ctypes.windll.shell32.SHChangeNotify(0x00000080, 0x1005, f"{drive}\\", None)
-            except Exception:
-                pass
-        return True, f"已卸载 WinFsp 磁盘 {drive}" if drive else "已卸载 WinFsp 磁盘"
+        self._proc = self._job = None
+        result = _confirm_removal(drive)
+        self._drive = self._remote_url = ""
+        return result
 
     def unmount(self) -> tuple[bool, str]:
         with self._lock:
             return self._unmount_unlocked()
 
     def force_kill_sync(self) -> None:
-        drive = self._drive
-        if self._proc and self._proc.poll() is None:
-            try:
-                p = psutil.Process(self._proc.pid)
-                for c in p.children(recursive=True):
-                    c.kill()
-                p.kill()
-            except Exception:
-                pass
-            self._proc = None
-            self._drive = ""
-            self._remote_url = ""
-        if drive:
-            try:
-                ctypes.windll.shell32.SHChangeNotify(0x00000080, 0x1005, f"{drive}\\", None)
-            except Exception:
-                pass
+        with self._lock:
+            self._unmount_unlocked(exiting=True)
 
 
 def mount_windows_drive(
@@ -472,7 +518,7 @@ def mount_windows_drive(
         )
 
     remote_url = f"http://127.0.0.1:{int(port)}/"
-    if drive in get_drive_letters_info()["used"]:
+    if not _letter_free(drive):
         return False, f"盘符 {drive} 已被占用，请更换其他盘符"
     resource = win32wnet.NETRESOURCE()
     resource.dwType = win32netcon.RESOURCETYPE_DISK
@@ -500,10 +546,10 @@ def unmount_windows_drive(drive_letter: str, port: int) -> tuple[bool, str]:
         if not matches_webclient(remote, port):
             return False, f"盘符 {drive} 不属于本服务，未卸载"
         win32wnet.WNetCancelConnection2(drive, 0, False)
-        return True, f"已卸载磁盘 {drive}"
+        return _confirm_removal(drive)
     except Exception as exc:
         if getattr(exc, "winerror", None) == 2250:
-            return True, f"磁盘 {drive} 当前未映射"
+            return _confirm_removal(drive)
         return False, f"卸载失败：{exc}"
 
 

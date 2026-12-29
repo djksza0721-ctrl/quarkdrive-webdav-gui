@@ -13,6 +13,11 @@ import time
 import traceback
 from pathlib import Path
 
+if len(sys.argv) == 3 and sys.argv[1] == "--interrupt-mount" and sys.argv[2].isdecimal():
+    from backend.mount_signal import interrupt_child
+    sys.exit(interrupt_child(int(sys.argv[2])))
+
+
 ROOT_DIR = Path(__file__).resolve().parent
 from backend.config import DATA_DIR, load_config
 DATA_DIR.mkdir(parents=True, exist_ok=True)

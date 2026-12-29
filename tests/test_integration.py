@@ -116,7 +116,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         manager = drive_mount.RcloneMountManager()
         with patch.object(drive_mount, "find_rclone_executable", return_value=Path("rclone.exe")), \
              patch.object(drive_mount, "is_winfsp_installed", return_value=True), \
-             patch.object(drive_mount, "get_drive_letters_info", return_value={"used": []}), \
+             patch.object(drive_mount, "_letter_free", return_value=True), \
              patch.object(drive_mount.threading, "Thread"), \
              patch.object(drive_mount.os.path, "exists", return_value=True), \
              patch.object(drive_mount.subprocess, "Popen", return_value=fake) as popen:
@@ -124,6 +124,8 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ok)
             args = popen.call_args.args[0]
             self.assertIn("--read-only", args)
+            self.assertNotIn("--network-mode", args)
+            self.assertEqual(args[args.index("--volname")+1], "夸克网盘")
             self.assertEqual(Path(args[args.index("--cache-dir")+1]).name, "ro")
 
     def test_root_probe_is_not_a_failed_mount(self):
@@ -162,3 +164,42 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(await edge_login._login_window_alive(launcher, None, 1234, "original"))
             check.return_value = None
             self.assertFalse(await edge_login._login_window_alive(launcher, None, 1234, "original"))
+
+    def test_letter_free_checks_all_windows_layers(self):
+        not_found = OSError()
+        not_found.winerror = 2
+        not_connected = OSError()
+        not_connected.winerror = 2250
+        with patch.object(drive_mount.win32api, "GetLogicalDriveStrings", return_value="C:\\\0D:\\\0"), \
+             patch.object(drive_mount.win32file, "QueryDosDevice", side_effect=not_found), \
+             patch.object(drive_mount.win32wnet, "WNetGetConnection", side_effect=not_connected):
+            self.assertTrue(drive_mount._letter_free("Z:"))
+            self.assertFalse(drive_mount._letter_free("C:"))
+        with patch.object(drive_mount.win32api, "GetLogicalDriveStrings", return_value="C:\\\0"), \
+             patch.object(drive_mount.win32file, "QueryDosDevice", return_value=r"\Device\WinFsp"):
+            self.assertFalse(drive_mount._letter_free("Z:"))
+
+    def test_unmount_uses_graceful_interrupt_and_confirms_removal(self):
+        from unittest.mock import Mock
+        fake = Mock()
+        fake.poll.return_value = None
+        fake.pid = 43210
+        manager = drive_mount.RcloneMountManager()
+        manager._proc = fake
+        manager._job = object()
+        manager._drive = "Z:"
+        manager._remote_url = "WinFsp"
+        with patch.object(drive_mount, "_interrupt_mount", return_value=True) as intr, \
+             patch.object(drive_mount, "_confirm_removal", return_value=(True, "已卸载磁盘 Z:")) as confirm:
+            ok, msg = manager.unmount()
+        self.assertTrue(ok)
+        self.assertIn("Z:", msg)
+        intr.assert_called_once_with(fake)
+        fake.wait.assert_called_once_with(timeout=8)
+        confirm.assert_called_once_with("Z:")
+        self.assertEqual(manager.mounted_drive, "")
+        self.assertIsNone(manager._job)
+
+    def test_mount_signal_refuses_foreign_process(self):
+        from backend import mount_signal
+        self.assertEqual(mount_signal.interrupt_child(os.getpid()), 1)

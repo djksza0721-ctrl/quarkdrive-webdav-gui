@@ -34,8 +34,8 @@ $remove = foreach ($item in Get-ChildItem -LiteralPath $dist -File -Recurse) {
 $remove += foreach ($item in (Get-ChildItem -LiteralPath $dist -Directory -Recurse | Sort-Object FullName -Descending)) {
     'RMDir "$INSTDIR\' + $item.FullName.Substring($dist.Length+1) + '"'
 }
-$remove | Set-Content -Encoding utf8BOM "$Work\uninstall.nsh"
+[IO.File]::WriteAllLines("$Work\uninstall.nsh", [string[]]$remove, (New-Object System.Text.UTF8Encoding $true))
 & $nsis /V3 "/DWORK=$Work" "/DOUTPUT=$OutputDir" packaging\setup.nsi
 if ($LASTEXITCODE) {throw "Installer compilation failed"}
-$installer = Get-Item "$OutputDir\QuarkDrive-WebDAV-1.0.1-x64-Setup.exe"
+$installer = Get-Item "$OutputDir\QuarkDrive-WebDAV-1.0.2-x64-Setup.exe"
 ((Get-FileHash $installer).Hash.ToLower() + '  ' + $installer.Name) | Set-Content -Encoding ascii "$OutputDir\SHA256SUMS.txt"
