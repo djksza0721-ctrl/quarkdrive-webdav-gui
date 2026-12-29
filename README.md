@@ -8,7 +8,7 @@ Windows x64 桌面工具。通过独立的浏览器窗口登录夸克网盘，�
 
 ## 安装与首次使用
 
-1. 在 Windows 10/11 x64 上退出旧版托盘程序。运行 Release 中的 `QuarkDrive-WebDAV-1.0.2-x64-Setup.exe`，不需要预装 Python、pip 或 rclone。安装包未作代码签名，下载后可用 `Get-FileHash` 对照 `SHA256SUMS.txt`。
+1. 在 Windows 10/11 x64 上退出旧版托盘程序。运行 Release 中的 `QuarkDrive-WebDAV-1.0.3-x64-Setup.exe`，不需要预装 Python、pip 或 rclone。安装包未作代码签名，下载后可用 `Get-FileHash` 对照 `SHA256SUMS.txt`。
 2. 如果要映射本地磁盘，建议勾选 WinFsp。未检测到驱动时会打开内置的官方 MSI 安装向导，驱动安装可能需要管理员权限。静默安装 `/S` 只复制 MSI。只用 WebDAV 地址时可以跳过驱动。
 3. 打开管理器，点击“弹出登录并自动挂载”，在系统 Edge 或 Chrome 中自行完成登录。首次登录需联网。没有这两个浏览器时，可用默认浏览器打开本机界面并在账号页手动导入自己的 Cookie。
 4. WebDAV 首次仅监听 `127.0.0.1:8080`，用户名 `admin`，密码按用户随机生成，可在账号页点击眼睛查看或修改。若开启局域网访问，请使用强密码。HTTP 不加密传输，仅在可信网络中使用。

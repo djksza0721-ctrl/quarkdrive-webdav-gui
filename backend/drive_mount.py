@@ -209,12 +209,35 @@ def _notify_removed(drive: str) -> None:
     ctypes.windll.shell32.SHChangeNotify(0x80, 0x2005, drive + "\\", None)
 
 
-def _confirm_removal(drive: str) -> tuple[bool, str]:
+def _cleanup_stale_network_mru(drive: str) -> None:
+    """Remove Explorer MountPoints2 MRU cache for our own \\\\quark-<letter>\\夸克网盘 share."""
+    if not re.fullmatch("[A-Z]:", drive):
+        return
+    subkey = rf"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##quark-{drive[0].lower()}#夸克网盘"
+    try:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, subkey)
+    except OSError:
+        pass
+
+
+def _confirm_removal(drive: str, *, force_dos_cleanup: bool = False) -> tuple[bool, str]:
     for _ in range(50):
         if _letter_free(drive):
+            _cleanup_stale_network_mru(drive)
             _notify_removed(drive)
             return True, f"已卸载磁盘 {drive}"
         time.sleep(0.1)
+    if force_dos_cleanup and re.fullmatch("[A-Z]:", drive):
+        try:
+            ctypes.windll.kernel32.DefineDosDeviceW(2, drive, None)
+        except Exception:
+            pass
+        for _ in range(15):
+            if _letter_free(drive):
+                _cleanup_stale_network_mru(drive)
+                _notify_removed(drive)
+                return True, f"已卸载磁盘 {drive}"
+            time.sleep(0.1)
     return False, f"Windows 尚未释放盘符 {drive}，请关闭占用该盘的文件后重试"
 
 
@@ -351,16 +374,18 @@ class RcloneMountManager:
                 env.pop("RCLONE_CONFIG_QUARK_USER", None)
                 env.pop("RCLONE_CONFIG_QUARK_PASS", None)
 
-            # Use full VFS cache for Explorer's out-of-order reads. Preserve pending writes.
+            # Use --network-mode + full VFS cache:
+            # - --network-mode prevents Windows Explorer / Defender from aggressively scanning every file as a local SSD
+            # - graceful Ctrl+C unmount via _interrupt_mount cleanly removes the network drive without red-X residue
             cmd = [
                 str(rclone_exe),
                 "mount",
                 "--config", "NUL",
                 "quark:",
                 drive,
-                # A UNC volname implicitly re-enables network mode. A plain
-                # label avoids Explorer retaining an offline network drive.
-                "--volname", "夸克网盘",
+                "--network-mode",
+                "--volname",
+                f"\\\\quark-{drive[0].lower()}\\夸克网盘",
                 "--vfs-cache-mode",
                 "full",
                 "--cache-dir",
@@ -459,6 +484,7 @@ class RcloneMountManager:
         drive, proc = self._drive, self._proc
         if not drive:
             return True, "当前未挂载 WinFsp 磁盘"
+        forced = False
         if proc is not None and proc.poll() is None:
             try:
                 if _interrupt_mount(proc):
@@ -468,11 +494,13 @@ class RcloneMountManager:
                     # handle belongs to our own child, never a PID lookup.
                     if self._log_cb:
                         self._log_cb("warn", "未能发送正常退出信号，正在关闭本次挂载进程")
+                    forced = True
                     proc.terminate()
                     proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 if not exiting:
                     return False, f"磁盘 {drive} 仍在卸载，请等待文件传输完成后重试"
+                forced = True
                 proc.kill()
                 proc.wait(timeout=3)
             except (OSError, pywintypes.error) as exc:
@@ -480,7 +508,7 @@ class RcloneMountManager:
                     return False, f"卸载 {drive} 失败：{exc}"
 
         self._proc = self._job = None
-        result = _confirm_removal(drive)
+        result = _confirm_removal(drive, force_dos_cleanup=forced)
         self._drive = self._remote_url = ""
         return result
 

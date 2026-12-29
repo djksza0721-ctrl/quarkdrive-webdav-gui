@@ -48,6 +48,8 @@ class WindowsTrayIcon:
         self.ui_url = ui_url
         self.on_quit = on_quit
         self._hwnd = None
+        self._nid = None
+        self._taskbar_created_msg = win32gui.RegisterWindowMessage("TaskbarCreated")
         self._thread: threading.Thread | None = None
 
     def start(self) -> None:
@@ -94,9 +96,9 @@ class WindowsTrayIcon:
         except Exception:
             hicon = win32gui.LoadIcon(0, win32con.IDI_APPLICATION)
         flags = win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP
-        nid = (self._hwnd, 0, flags, WM_TRAYICON, hicon, "夸克网盘 WebDAV 管理器（双击打开）")
+        self._nid = (self._hwnd, 0, flags, WM_TRAYICON, hicon, "夸克网盘 WebDAV 管理器（双击打开）")
         try:
-            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, nid)
+            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, self._nid)
         except Exception:
             return
 
@@ -121,6 +123,12 @@ class WindowsTrayIcon:
         win32gui.PostMessage(self._hwnd, win32con.WM_NULL, 0, 0)
 
     def _wnd_proc(self, hwnd, msg, wparam, lparam):
+        if msg == self._taskbar_created_msg and self._nid is not None:
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, self._nid)
+            except Exception:
+                pass
+            return 0
         if msg == WM_TRAYICON:
             if lparam == win32con.WM_LBUTTONDBLCLK:
                 open_desktop_window(self.ui_url)

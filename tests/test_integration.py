@@ -124,8 +124,8 @@ class Integration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ok)
             args = popen.call_args.args[0]
             self.assertIn("--read-only", args)
-            self.assertNotIn("--network-mode", args)
-            self.assertEqual(args[args.index("--volname")+1], "夸克网盘")
+            self.assertIn("--network-mode", args)
+            self.assertEqual(args[args.index("--volname")+1], r"\\quark-v\夸克网盘")
             self.assertEqual(Path(args[args.index("--cache-dir")+1]).name, "ro")
 
     def test_root_probe_is_not_a_failed_mount(self):
@@ -196,7 +196,7 @@ class Integration(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Z:", msg)
         intr.assert_called_once_with(fake)
         fake.wait.assert_called_once_with(timeout=8)
-        confirm.assert_called_once_with("Z:")
+        confirm.assert_called_once_with("Z:", force_dos_cleanup=False)
         self.assertEqual(manager.mounted_drive, "")
         self.assertIsNone(manager._job)
 
