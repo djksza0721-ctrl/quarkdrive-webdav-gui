@@ -1,0 +1,110 @@
+"""Run with python -m unittest discover -s tests on Windows."""
+import asyncio
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+temp = tempfile.TemporaryDirectory()
+os.environ["QUARK_GUI_DATA_DIR"] = temp.name
+from backend import config, drive_mount, server
+from backend.edge_login import _trusted_login_page
+from backend.webdav_runner import WebDAVRunner
+
+
+class Integration(unittest.IsolatedAsyncioTestCase):
+    def test_contract(self):
+        html = Path("frontend/index.html").read_text(encoding="utf-8")
+        js = Path("frontend/app.js").read_text(encoding="utf-8")
+        ids = re.findall('id="([^"]+)"', html)
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertFalse(set(re.findall(r'\$\("([^"]+)"\)', js)) - set(ids))
+        app, _ = server.create_app()
+        paths = {r.path for r in app.routes}
+        self.assertFalse(set(re.findall(r'"(/api/[^"]+)"', js)) - paths)
+
+    def test_cli_flags(self):
+        cfg = config.AppConfig(debug=True, no_trash=True, read_only=True, redirect=True,
+                               prefer_http_download=True, skip_upload_same_size=True, upload_wait_timeout=0)
+        vault = config.VaultSecrets(quark_cookie="dummy-cookie")
+        args, env = WebDAVRunner().build_command_and_env(cfg, vault)
+        self.assertNotIn(vault.quark_cookie, args)
+        self.assertNotIn(vault.webdav_auth_password, args)
+        self.assertEqual(args[args.index("--upload-wait-timeout")+1], "0")
+        self.assertEqual(env["QUARK_COOKIE"], vault.quark_cookie)
+        if Path(args[0]).exists():
+            help_text = subprocess.check_output([args[0], "--help"]).decode("utf-8")
+            for flag in args[1:]:
+                if flag.startswith("-"):
+                    self.assertIn(flag, help_text)
+
+    def test_vault(self):
+        value = config.VaultSecrets(quark_cookie="__puus=not-a-real-cookie")
+        config.save_vault(value)
+        self.assertEqual(config.load_vault(), value)
+        self.assertNotIn(value.quark_cookie.encode(), config.VAULT_FILE.read_bytes())
+        self.assertNotIn("not-a-real", config.mask_cookie(value.quark_cookie))
+
+    def test_autofill_scope(self):
+        self.assertTrue(_trusted_login_page("https://pan.quark.cn/"))
+        self.assertFalse(_trusted_login_page("https://example.org/?q=quark.cn"))
+        self.assertFalse(_trusted_login_page("http://pan.quark.cn/"))
+
+    def test_config(self):
+        cfg = config.AppConfig()
+        for bad in [{"port": 18680}, {"port": 65536}, {"drive_letter": "*"}, {"read_only": "false"}]:
+            with self.assertRaises(ValueError):
+                server.validated_config(cfg, bad, 18680)
+        updated = server.validated_config(cfg, {"upload_wait_timeout": 0}, 18680)
+        self.assertEqual(updated.upload_wait_timeout, 0)
+        self.assertEqual(cfg.upload_wait_timeout, 280)
+
+    def test_foreign_drive(self):
+        with patch.object(drive_mount.win32wnet, "WNetGetConnection", return_value=r"\\files\other"), \
+             patch.object(drive_mount.win32wnet, "WNetCancelConnection2") as cancel:
+            self.assertFalse(drive_mount.unmount_windows_drive("Q:", 8080)[0])
+            cancel.assert_not_called()
+        self.assertTrue(drive_mount.matches_webclient(r"\\127.0.0.1@8080\DavWWWRoot", 8080))
+
+    async def test_popup_cancel(self):
+        ctrl = server.AppController()
+        ready = asyncio.Event()
+        async def wait(**kwargs):
+            ready.set()
+            await asyncio.Event().wait()
+        ctrl.login_mgr.interactive_login = wait
+        ctrl._login_task = asyncio.create_task(ctrl.run_popup_login_and_mount())
+        await ready.wait()
+        self.assertTrue(ctrl.get_state_snapshot()["login"]["in_progress"])
+        await ctrl.cancel_popup()
+        self.assertFalse(ctrl.get_state_snapshot()["login"]["in_progress"])
+
+    async def test_process_exits_during_start(self):
+        runner = WebDAVRunner()
+        cfg = config.AppConfig(exe_path=os.environ["COMSPEC"])
+        async def fail(*args, **kwargs):
+            return await original(os.environ["COMSPEC"], "/c", "exit 7", **kwargs)
+        original = asyncio.create_subprocess_exec
+        with patch.object(asyncio, "create_subprocess_exec", fail), \
+             patch("backend.webdav_runner._is_port_open", return_value=False):
+            ok, msg = await runner.start(cfg, config.VaultSecrets(quark_cookie="dummy"))
+        self.assertFalse(ok)
+        self.assertIn("7", msg)
+        self.assertFalse(runner.is_running)
+
+    async def test_active_settings(self):
+        ctrl = server.AppController()
+        with patch.object(ctrl.runner, "active_config", config.AppConfig(port=8111)), \
+             patch.object(ctrl.runner, "active_secrets", config.VaultSecrets()), \
+             patch.object(ctrl.runner, "_proc") as proc, \
+             patch.object(ctrl.rclone_mounter, "mount", return_value=(False, "occupied")) as mount:
+            proc.returncode = None
+            ctrl.config.port = 8112
+            self.assertEqual(ctrl.get_state_snapshot()["webdav"]["port"], 8111)
+            old = ctrl.config.drive_letter
+            self.assertFalse((await ctrl.mount_configured_drive("V:", "winfsp"))[0])
+            self.assertEqual(mount.call_args.args[1], 8111)
+            self.assertEqual(ctrl.config.drive_letter, old)

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2=".85" y2="1">
+      <stop stop-color="#23c4ff"/><stop offset=".5" stop-color="#2163ea"/><stop offset="1" stop-color="#3931bc"/>
+    </linearGradient>
+    <linearGradient id="cloud" x1="0" y1=".2" x2=".3" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#cceaff"/>
+    </linearGradient>
+    <linearGradient id="link" gradientUnits="userSpaceOnUse" x1="68" x2="157">
+      <stop stop-color="#93fff6"/><stop offset="1" stop-color="#39efcf"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="248" height="248" rx="59" fill="url(#tile)"/>
+  <path d="M8 72Q8 8 72 8H184Q245 8 248 66Q239 13 184 13H72Q18 13 8 72" fill="white" opacity=".35"/>
+  <path d="M83 173a47 47 0 0 1-8-93 57 57 0 0 1 107 10 42 42 0 0 1-5 83Z" fill="#13189c" opacity=".3" transform="translate(0 6)"/>
+  <path d="M83 173a47 47 0 0 1-8-93 57 57 0 0 1 107 10 42 42 0 0 1-5 83Z" fill="url(#cloud)"/>
+  <circle cx="128" cy="111" r="31" fill="none" stroke="#265ae1" stroke-width="18"/>
+  <path d="M146 132l35 35" stroke="#265ae1" stroke-width="18" stroke-linecap="round"/>
+  <path d="M68 201h89" stroke="url(#link)" stroke-width="17" stroke-linecap="round"/>
+  <circle cx="191" cy="201" r="10" fill="#95fff1"/>
+</svg>

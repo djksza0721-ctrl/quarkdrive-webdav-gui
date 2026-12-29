@@ -1,0 +1,13 @@
+/data/
+/bin/
+__pycache__/
+*.py[cod]
+*.log
+*.bin
+.env*
+.venv/
+build/
+dist/
+*.spec
+*.msi
+*.exe
